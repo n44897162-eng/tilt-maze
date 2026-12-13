@@ -35,8 +35,19 @@ var Save = {
     return this.d;
   },
   flush: function () {
-    try { localStorage.setItem(SAVE_KEY, JSON.stringify(this.d)); } catch (e) { }
+    /* 写失败（隐私模式禁写 / 配额满 / 存储被清）过去被静默吞掉，玩家以为进度存上了。
+       现在返回是否成功，并只在"上次成功、这次失败"的翻转点回调一次，避免刷屏。 */
+    var ok = false;
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(this.d)); ok = true; } catch (e) { ok = false; }
+    if (!ok && this._lastFlushOk !== false) {
+      this._lastFlushOk = false;
+      if (typeof this.onError === 'function') { try { this.onError(); } catch (e2) { } }
+    } else if (ok) {
+      this._lastFlushOk = true;
+    }
+    return ok;
   },
+  onError: null,
   starsOf: function (id) { return this.d.stars[id] || 0; },
   cleared: function (id) { return !!(this.d.stars[id] || this.d.skip[id]); },
   total: function () {
@@ -120,6 +131,12 @@ var Snd = {
     if (!AC) return;
     try {
       this.ctx = new AC();
+      /* 首屏调用时还没有用户手势，自动播放策略会把状态挂成 'suspended'；
+         一旦用户在页面里任意点了/按了，浏览器会自动 resume，这里顺手确认一次。 */
+      var self = this;
+      this.ctx.onstatechange = function () {
+        if (self.ctx && self.ctx.state === 'suspended' && !self._wantSuspend) self.ctx.resume();
+      };
       this.master = this.ctx.createGain();
       this.master.gain.value = 0.55;
       this.master.connect(this.ctx.destination);
@@ -139,10 +156,21 @@ var Snd = {
       this.ready = true;
     } catch (e) { }
   },
-  resume: function () { if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume(); },
+  resume: function () {
+    /* AudioContext 可能被系统回收成 'closed'（例如长时间后台），此时 resume() 无效，
+       必须重建，否则本次会话后续所有音效都静音。 */
+    if (this.ctx && this.ctx.state === 'closed') { this.ready = false; this.ctx = null; this.master = null; this.rollG = null; this.rollF = null; }
+    if (!this.ctx) { this.init(); return; }
+    if (this.ctx.state === 'suspended') this.ctx.resume();
+  },
   on: function () { return Save.d && Save.d.settings.sound; },
   roll: function (speed, ice) {
-    if (!this.ready || !this.on()) { if (this.rollG) this.rollG.gain.value = 0; return; }
+    /* 直接赋值 gain.value 会被之前排队的 setTargetAtTime 斜坡覆盖，
+       所以静音也走 setTargetAtTime；关声音后再也不会被残余斜坡拉起来。 */
+    if (!this.ready || !this.on()) {
+      if (this.rollG && this.ctx) this.rollG.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02);
+      return;
+    }
     var v = clamp(speed / VMAX, 0, 1);
     var target = ice ? 0 : (0.006 + v * 0.085);
     this.rollG.gain.setTargetAtTime(target, this.ctx.currentTime, 0.06);
@@ -195,6 +223,15 @@ function haptic(ms, amp) {
 }
 
 /* ---------- 输入（指导书 2.2.1 / 2.2.5） ---------- */
+/* 焦点在可输入元素里（设置页滑杆、任何 input/textarea/contenteditable）时，
+   方向键与字母键属于控件本身，不该同时驱动小球。 */
+function isTextTarget(el) {
+  if (!el || !el.tagName) return false;
+  var t = el.tagName.toLowerCase();
+  if (t === 'input' || t === 'textarea' || t === 'select') return true;
+  return !!(el.isContentEditable);
+}
+
 var Input = {
   mode: 'drag', ax: 0, ay: 0, tiltX: 0, tiltY: 0,
   hasGyro: false, permAsked: false,
@@ -206,9 +243,9 @@ var Input = {
   /* 开场握姿学习：球还没开始动的那一秒里，把用户当前握姿平均成"水平面"。
      和 Teeter 一样是绝对重力参考系，只是允许玩家竖着/斜着拿，不必非得放平。
      关键是学完之后就冻结，游戏过程中再也不动零点。 */
-  learning: false, learnN: 0, learnG: 0, learnB: 0, pendingCal: false,
+  learning: false, learnN: 0, learnB: 0, pendingCal: false,
 
-  drag: { on: false, ax: 0, ay: 0, cx: 0, cy: 0, x: 0, y: 0 },
+  drag: { on: false, pid: null, ax: 0, ay: 0, cx: 0, cy: 0, x: 0, y: 0 },
   keys: {},
 
   init: function () {
@@ -224,11 +261,22 @@ var Input = {
       if (self.pendingCal) { self.pendingCal = false; self.doCalibrate(); }
     }, true);
     window.addEventListener('keydown', function (e) {
+      /* 焦点在滑杆/输入框里时方向键属于控件本身（调灵敏度、球速），不能抢 */
+      if (isTextTarget(e.target)) return;
       self.keys[e.key.toLowerCase()] = true;
       if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright'].indexOf(e.key.toLowerCase()) >= 0) e.preventDefault();
     });
     window.addEventListener('keyup', function (e) { self.keys[e.key.toLowerCase()] = false; });
+    /* 窗口失焦时浏览器不一定补发 keyup / pointerup，按键与拖拽状态会卡住 */
+    window.addEventListener('blur', function () { self.releaseAll(); });
+    document.addEventListener('visibilitychange', function () { if (document.hidden) self.releaseAll(); });
     this.bindDrag();
+  },
+
+  releaseAll: function () {
+    this.keys = {};
+    this.drag.on = false; this.drag.pid = null; this.drag.ax = 0; this.drag.ay = 0;
+    this.ax = 0; this.ay = 0;
   },
 
   requestPermission: function () {
@@ -250,7 +298,7 @@ var Input = {
   /* 开场学习：只在 ready 阶段采样，start 时定稿。
      重要：左右轴绝不学习——那是玩家的主要控制输入，学掉会造成"往这边倾没反应"。
      只补偿明显竖持(|gy|>0.55)时前后方向的静态重力，避免球一开局就贴底。 */
-  beginLearn: function () { this.learning = true; this.learnN = 0; this.learnG = 0; this.learnB = 0; },
+  beginLearn: function () { this.learning = true; this.learnN = 0; this.learnB = 0; },
   endLearn: function () {
     this.learning = false;
     var bb = this.learnN > 8 ? this.learnB / this.learnN : 0;
@@ -287,16 +335,20 @@ var Input = {
       if (m > 1) { dx /= m; dy /= m; }
       self.drag.ax = dx; self.drag.ay = dy;
     }
+    function release() { self.drag.on = false; self.drag.ax = 0; self.drag.ay = 0; self.drag.pid = null; }
     cv.addEventListener('pointerdown', function (e) {
       if (self.mode !== 'drag') return;
-      self.drag.on = true; self.drag.cx = e.clientX - cv.getBoundingClientRect().left;
+      self.drag.on = true; self.drag.pid = e.pointerId; self.drag.cx = e.clientX - cv.getBoundingClientRect().left;
       self.drag.cy = e.clientY - cv.getBoundingClientRect().top;
       self.drag.ax = 0; self.drag.ay = 0;
       try { cv.setPointerCapture(e.pointerId); } catch (err) { }
     });
-    cv.addEventListener('pointermove', function (e) { if (self.drag.on) setFrom(e); });
-    cv.addEventListener('pointerup', function () { self.drag.on = false; self.drag.ax = 0; self.drag.ay = 0; });
-    cv.addEventListener('pointercancel', function () { self.drag.on = false; self.drag.ax = 0; self.drag.ay = 0; });
+    cv.addEventListener('pointermove', function (e) { if (self.drag.on && e.pointerId === self.drag.pid) setFrom(e); });
+    cv.addEventListener('pointerup', function (e) { if (e.pointerId === self.drag.pid) release(); });
+    cv.addEventListener('pointercancel', function (e) { if (e.pointerId === self.drag.pid) release(); });
+    /* 指针捕获被系统抢走（来电、手势返回、通知下拉）时不会再有 pointerup，
+       不处理的话球会一直按最后的方向加速。只认自己的指针，避免清掉别的手指刚开始的拖拽。 */
+    cv.addEventListener('lostpointercapture', function (e) { if (e.pointerId === self.drag.pid) release(); });
   },
 
   update: function (dt) {
@@ -317,7 +369,7 @@ var Input = {
     }
     if (this.learning && this.hasReading) {
       this.learnN++;
-      this.learnG += this.rawG; this.learnB += this.rawB;
+      this.learnB += this.rawB;   /* 左右轴刻意不采样：见 beginLearn 注释与 docs/PHYSICS.md */
     }
 
     var K = Save.d.settings.sens;
@@ -379,6 +431,14 @@ var Render = {
     var self = this;
     window.addEventListener('resize', function () { self.resize(); });
     window.addEventListener('orientationchange', function () { setTimeout(function () { self.resize(); }, 220); });
+    /* 移动浏览器地址栏收起/展开时 window.innerHeight 会变，但部分 WebView 不发 resize；
+       用 rAF 合并，避免连续触发时反复重建离屏 canvas */
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', function () {
+        if (self._vvT) return;
+        self._vvT = setTimeout(function () { self._vvT = 0; self.resize(); }, 60);
+      });
+    }
   },
 
   /* AI 背景图预加载：只有 6 张、共几十 KB，一次全解出来 */
@@ -450,7 +510,8 @@ var Render = {
   resize: function () {
     /* 上限压到 1.5：整屏 canvas 在 2.5 倍下像素量翻 2.8 倍，
        低端机会明显掉帧；1.5 倍在手机上看不出差别但帧率稳得多 */
-    this.dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    this._dprLast = window.devicePixelRatio || 1;
+    this.dpr = Math.min(this._dprLast, 1.5);
     this.W = window.innerWidth; this.H = window.innerHeight;
     this.cv.width = Math.round(this.W * this.dpr);
     this.cv.height = Math.round(this.H * this.dpr);
@@ -460,6 +521,13 @@ var Render = {
     this.vig = null; this._bgCache = null; this._bgKey = null; this.titleBg = null;
     this.measure();
     if (Game.level) this.buildStatic();
+  },
+
+  /* 桌面拖动窗口到不同 DPI 的显示器、或浏览器缩放变化时不一定有 resize 事件，
+     尺寸不变但设备像素比变了会让画面糊掉。每帧比对一次代价可以忽略。 */
+  checkDpr: function () {
+    var d = window.devicePixelRatio || 1;
+    if (this._dprLast && Math.abs(d - this._dprLast) > 0.01) this.resize();
   },
 
   /* 暗角预渲染：原来是每帧 createRadialGradient + 全屏填充，代价很高 */
@@ -479,7 +547,14 @@ var Render = {
   measure: function () {
     var L = Game.level;
     if (!L) return;
+    /* 上下留白给 HUD 与底部工具条。矮屏（如 320×480）上固定 84+74 会吃掉 1/3 屏高，
+       格子缩到 13px、球只剩 4px，基本没法玩。屏高不足 620 时按比例收缩，最低 58/54。 */
     var topPad = 84, botPad = 74;
+    if (this.H < 620) {
+      var k = clamp((this.H - 420) / 200, 0, 1);
+      topPad = 58 + 26 * k;
+      botPad = 54 + 20 * k;
+    }
     var availW = this.W - 46, availH = this.H - topPad - botPad;
     var c = Math.min(availW / L.cols, availH / L.rows, 46);
     this.cell = c;
@@ -1177,6 +1252,11 @@ var Game = {
     L.checkpoints.forEach(function (c) { c.on = false; });
     for (var k in L.doors) L.doors[k].opened = false;
     L.plates.forEach(function (p) { p.on = false; });
+    /* 每关都会重新生成关卡对象，但生成器每次给出同样的 L.rub；撞碎碎石时 step 会把
+       L.rub[i] 置 0（作为"已碎"标记），不在这里重置的话重玩/重置同一关时那面墙
+       永远撞不碎，而 L.broken 又是空的——实质是不可见的墙。
+       （伸缩墙的 _h 淡入淡出只需渲染 lerp 回来，不必重置。） */
+    for (var rk in L.rub) L.rub[rk] = 1;
     this.particles = [];
     this.gemsGot = 0;
     this.elapsed = 0;
@@ -1538,6 +1618,10 @@ var Game = {
   },
   burst: function (x, y, color, n, sp) {
     if (Save.d.settings.reduce) n = Math.ceil(n * 0.4);
+    /* 硬上限：粒子只有 1 秒寿命，正常情况下不会逼近；但极端卡顿下如果 update 停摆，
+       数组会无限长。超上限先丢最老的，保持绘制开销有界。 */
+    var MAXP = 320;
+    if (this.state === 'idle' || this.particles.length + n > MAXP) return;   /* 标题页没有 step 回收粒子，不攒 */
     for (var i = 0; i < n; i++) {
       var a = Math.random() * 6.2832, v = (0.4 + Math.random()) * sp;
       this.particles.push({

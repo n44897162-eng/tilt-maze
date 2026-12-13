@@ -807,6 +807,16 @@ function buildRandom(id, d, seed, isEndless) {
   return { L: L, path: path };
 }
 
+/* 兜底关卡若仍过不了 validateLevel，就拆掉会制造无解风险的机关再验一次。
+   只用于最终兜底，正常生成不会走到这里；目的不是降难度，而是保证"一定能玩"。 */
+function makePlayable(L, path) {
+  if (!L) return false;
+  if (validateLevel(L, path)) return true;
+  for (var i = 0; i < L.tiles.length; i++) if (L.tiles[i] === T_LAVA) L.tiles[i] = 0;
+  L.doors = {}; L.plates = []; L.shutters = {};
+  return validateLevel(L, path);
+}
+
 /* ---------- 固定关卡（11-310） ---------- */
 function generateLevel(id) {
   id = clamp(Math.round(id), 1, TOTAL_LEVELS);
@@ -837,6 +847,7 @@ function generateLevel(id) {
     /* 极端兜底：退化为更开阔的一关，保证一定能玩 */
     var res2 = buildRandom(id, Math.max(0, d - 0.25), (id * 7919) % 4294967296, false);
     L = res2.L; path = res2.path;
+    makePlayable(L, path);
   }
   L.name = baseName;
   L.dval = Math.round((0.6 + d * 4.4) * 10) / 10;
@@ -845,8 +856,13 @@ function generateLevel(id) {
 }
 
 /* ---------- 无限模式：按序号无限生成 ---------- */
+/* 同一层必须能重玩同一张图：generateEndless 会写全局去重表，第二次调用同一
+   n 若重新生成会得到另一张图（重玩/重置时地图突变）。这里缓存最近 24 层。
+   只缓存成品关卡对象；Game.load 会重置所有动态状态（宝石/门/碎石等）。 */
+var ENDLESS_CACHE = {}, ENDLESS_CACHE_ORDER = [];
 function generateEndless(n) {
   n = Math.max(1, Math.round(n));
+  if (ENDLESS_CACHE[n]) return ENDLESS_CACHE[n];
   /* 前 100 层缓慢升到满难度，之后靠随机布局维持挑战 */
   var d = Math.min(1, Math.pow((n - 1) / 100, 0.72));
   var L = null, path = null;
@@ -863,12 +879,26 @@ function generateEndless(n) {
   if (!L) {
     var res2 = buildRandom(0, Math.max(0, d - 0.3), (90001 + n * 104729) % 4294967296, true);
     L = res2.L; path = res2.path;
+    makePlayable(L, path);
+    var sig2 = sigOf(L);
+    if (SIG_SEEN[sig2]) {
+      /* 兜底也撞签名：换一批种子再试，宁可与旧图相近也不允许重复 */
+      for (var af = 0; af < 20; af++) {
+        var alt = buildRandom(0, Math.max(0, d - 0.3), (90001 + n * 104729 + af * 15485863) % 4294967296, true);
+        makePlayable(alt.L, alt.path);
+        if (!SIG_SEEN[sigOf(alt.L)]) { L = alt.L; path = alt.path; sig2 = sigOf(L); break; }
+      }
+    }
+    SIG_SEEN[sig2] = 1;
   }
   L.ch = 11;
   L.endless = n;
   L.name = '深渊 ' + (n < 10 ? '0' + n : n);
   L.dval = Math.round((0.8 + d * 5.2) * 10) / 10;
   fixGems(L);
+  ENDLESS_CACHE[n] = L;
+  ENDLESS_CACHE_ORDER.push(n);
+  while (ENDLESS_CACHE_ORDER.length > 24) delete ENDLESS_CACHE[ENDLESS_CACHE_ORDER.shift()];
   return L;
 }
 

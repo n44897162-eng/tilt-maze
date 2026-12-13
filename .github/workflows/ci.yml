@@ -20,8 +20,21 @@ jobs:
         with:
           python-version: '3.11'
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: 语法检查（web/ 与 tools/）
+        run: |
+          for f in web/*.js tools/sanity.js; do
+            node --check "$f"
+          done
+
       - name: 生成 dist/index.html
         run: python tools/assemble.py
+
+      - name: 关卡生成与产物自检
+        run: node tools/sanity.js
 
       - name: 校验产物完整性
         run: |

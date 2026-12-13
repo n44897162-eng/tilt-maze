@@ -52,7 +52,7 @@
     if (Game.state === 'playing') UI.pause();
   };
   window.__nativeResume = function () {
-    if (Snd.ctx && Snd.ctx.state === 'suspended') Snd.ctx.resume();
+    Snd.resume();     /* 同时处理 suspended 与被系统回收成 closed 的 AudioContext */
   };
 
   /* 震动优先走原生（WebView 的 navigator.vibrate 不一定可用） */
