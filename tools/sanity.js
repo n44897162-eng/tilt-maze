@@ -141,6 +141,40 @@ E.SIG_SEEN = {};
 const e2 = E.generateEndless(9);
 ok('同一无限层两次生成完全一致', E.sigOf(e1) === E.sigOf(e2));
 
+/* ---------- 章节解锁：声明"2/3 通关解锁下一章"必须真的能进 ---------- */
+{
+  /* Save 定义在 engine2.js 里，只依赖 localStorage；用最小桩在 vm 里加载。 */
+  const src2 = fs.readFileSync(path.join(ROOT, 'web', 'engine2.js'), 'utf8');
+  const src1 = fs.readFileSync(path.join(ROOT, 'web', 'engine1.js'), 'utf8');
+  const ctx2 = {
+    console, Math, Date, JSON, parseInt, parseFloat, isNaN, Infinity, NaN,
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    document: { getElementById: () => null },
+    window: { addEventListener: () => {}, AudioContext: null },
+    setTimeout: () => 0, clearTimeout: () => {}, requestAnimationFrame: () => 0,
+  };
+  vm.createContext(ctx2);
+  try {
+    /* engine2 assumes engine1's globals (TOTAL_LEVELS, CHAPTERS, ...). */
+    vm.runInContext(src1, ctx2, { filename: 'engine1.js' });
+    vm.runInContext(src2, ctx2, { filename: 'engine2.js' });
+    const S = ctx2.Save;
+    S.d = S.def();
+    /* 只通关第一章前 7 关（2/3），第二章应解锁，且章首关 11 必须可玩 */
+    for (let i = 1; i <= 7; i++) S.d.stars[i] = 3;
+    ok('7/10 关后第二章解锁', S.unlockedChap(2) === true);
+    ok('章首关 11 可直接进入', S.levelUnlocked(11) === true);
+    /* 第二章内部仍然逐关解锁：12 需要 11 通关 */
+    ok('第 12 关仍需第 11 关通关', S.levelUnlocked(12) === false);
+    S.d.stars[11] = 3;
+    ok('通关 11 后第 12 关解锁', S.levelUnlocked(12) === true);
+    /* 未解锁的章节依然是锁的 */
+    ok('未达门槛的第三章仍锁定', S.unlockedChap(3) === false);
+  } catch (error) {
+    ok('engine2.js 可在无 DOM 环境加载', false, error.message);
+  }
+}
+
 /* ---------- 产物完整性 ---------- */
 const dist = path.join(ROOT, 'dist', 'index.html');
 if (fs.existsSync(dist)) {

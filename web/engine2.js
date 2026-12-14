@@ -95,7 +95,12 @@ var Save = {
   },
   levelUnlocked: function (id) {
     if (id === 1) return true;
-    if (!this.unlockedChap(chapterOf(id))) return false;
+    var ch = chapterOf(id);
+    if (!this.unlockedChap(ch)) return false;
+    /* 章首关：本章已解锁就直接可玩。否则"每章通关 2/3 解锁下一章"是假的——
+       第二章解锁了，但第 11 关仍要求第 10 关通关，等于必须打满 10/10，
+       玩家会看到章节已解锁却一关都进不去。 */
+    if (id === firstLevelOf(ch)) return true;
     return this.cleared(id - 1) || this.cleared(id);
   },
   /* 跳过本关：记为已通过但不给星 */
