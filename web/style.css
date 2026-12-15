@@ -266,6 +266,22 @@ body{
   .brand h1{font-size:34px;}
 }
 
+/* 大屏（横向 ≥900px）：主菜单不再拉满整行，品牌区正常尺寸 */
+@media (min-width: 900px){
+  .menu{left:50%;right:auto;width:min(440px,calc(100% - 44px));transform:translateX(-50%);}
+  .brand{left:44px;}
+  .chapters{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;align-items:start;}
+  .chapters>*+*{margin-top:0;}
+  .levels{grid-template-columns:repeat(auto-fill,minmax(104px,1fr));}
+}
+
+/* 矮屏横屏（<520px 高）：旋转兜底之外，设置/选关的可视区过小，压紧行距让内容尽量一屏可见 */
+@media (max-height: 520px){
+  .screen{padding-top:calc(var(--sat) + 8px);padding-bottom:calc(var(--sab) + 6px);}
+  .topbar{padding-top:0;}
+  .setrow{padding:9px 0;}
+}
+
 /* ── 设置：滑杆（灵敏度 / 球速） ── */
 .setrow.col{display:block;}
 .setrow.col .lbl{margin-bottom:11px;}

@@ -10,6 +10,7 @@ var UI = {
     if (this.inited) return;
     this.inited = true;
     Save.load();
+    Save.onError = function () { UI.toast('存档写入失败 · 进度可能无法保存'); };
     applyTuning();
     Input.init();
     Render.init();
@@ -51,6 +52,7 @@ var UI = {
     this.el('contLv').textContent = '第 ' + n + ' 关';
     this.el('totalStars').textContent = Save.total();
     this.el('totalMax').textContent = TOTAL_LEVELS * 3;
+    this.el('chapMax').textContent = '/' + TOTAL_LEVELS * 3;
     var ch = chapterOf(n), c = CHAPTERS[ch - 1];
     var cs = Save.chapStars(ch), cm = Save.chapMaxStars(ch);
     this.el('brandMeta').textContent = '第 ' + (ch < 10 ? '0' + ch : ch) + ' 章 · ' + c.name + '　★ ' + cs + ' / ' + cm;
@@ -98,6 +100,7 @@ var UI = {
     this.el('lvK').textContent = 'CHAPTER ' + (ch < 10 ? '0' + ch : ch);
     this.el('lvTitle').textContent = c.name;
     this.el('lvStars').textContent = Save.chapStars(ch);
+    this.el('lvMax').textContent = '/' + Save.chapMaxStars(ch);
     this.renderLevels(ch);
     this.show('levels');
   },
@@ -494,12 +497,17 @@ var UI = {
   pause: function () {
     var st = Game.state;
     if (st !== 'playing' && st !== 'ready' && st !== 'dying') return;
-    if (st === 'ready') {
+    /* 开场卡期间暂停：先把状态切到 paused，再清零计时，否则 elapsed 的起点会早于真正游玩
+       （Game.start 清零后马上 pause，恢复时计时已经把暂停的那段算进去了） */
+    var fromReady = st === 'ready';
+    if (fromReady) {
       clearTimeout(this._introT);
       this.el('intro').classList.add('hide');
-      Game.start();
+      Game.state = 'playing';
     }
     Game.pause();
+    if (fromReady) Game.start();   /* 定稿手感零点 + 清零计时，同时把状态切回 playing */
+    if (fromReady) Game.pause();   /* 玩家点的是暂停：立即再切回 paused，恢复时从 0 计时 */
     this.el('panel-pause').classList.remove('hide');
     this.el('hint').classList.add('hide');
     this.el('hud').classList.add('dim');
@@ -605,19 +613,36 @@ var UI = {
   },
 
   /* ---------- 主循环 ---------- */
+  /* 物理固定 120 Hz 步进，Game.step 里按真实步长累加 elapsed（计时与`<= par` 的
+     星级判定都读它）。这里的两个钳制只影响"物理跑多远"，不影响计时：
+       · 单帧 dt 最多 0.05s（掉帧时球不会被一步推太远）；
+       · 积压超过 4 步（16 步上限）/ 单帧墙钟超过 0.25s 时直接清空。
+     所以一帧内状态没变（一直是 playing）时，elapsed 正好等于墙钟；只有本帧中途
+     从 ready 进入 playing / 从 playing 进入 won、dying 时，不在物理子步里体现的那段
+     墙钟才需要补记（见下面的 chased）。 */
   loop: function (ts) {
     var now = ts || 0;
     if (!this._last) this._last = now;
     var dt = Math.min(0.05, (now - this._last) / 1000);
+    var wallDt = Math.max(0, (now - this._last) / 1000);   /* 未钳制的真实间隔 */
     this._last = now;
     Input.update(dt);
+    var wasPlaying = Game.state === 'playing';
     if (Game.state === 'playing' || Game.state === 'dying') {
       this._acc = (this._acc || 0) + dt;
-      var st = 1 / 120, guard = 0;
-      while (this._acc >= st && guard < 16) { Game.step(st); this._acc -= st; guard++; }
+      var st = 1 / 120, guard = 0, stepped = 0;
+      while (this._acc >= st && guard < 16) { Game.step(st); this._acc -= st; guard++; stepped++; }
       if (this._acc > st * 4) this._acc = 0;
+      if (wallDt > 0.25) this._acc = 0;   /* 长卡顿/切回前台：不要一次性补几百步 */
+      /* 本帧前半段是 playing、后半段不是（中途通关/死亡）：物理步只走了 stepped*st，
+         剩下一小段实际 playing 时间补记，否则每帧都会少算 ~1 个步长 */
+      if (wasPlaying && Game.state !== 'playing') {
+        var chased = Math.min(dt, wallDt) - stepped * st;
+        if (chased > 0) Game.elapsed += chased;
+      }
     } else { this._acc = 0; }
     Render.draw(dt);
+    Render.checkDpr();
     this._hudAcc = (this._hudAcc || 0) + dt;
     if (this._hudAcc > 0.055) {
       this._hudAcc = 0;

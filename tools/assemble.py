@@ -23,8 +23,11 @@ def read(name):
     path = os.path.join(WEB, name)
     if not os.path.exists(path):
         raise SystemExit('missing source file: ' + path)
-    with open(path, encoding='utf-8') as f:
-        return f.read()
+    # 统一成 LF：读入时不做换行翻译，再把 CRLF 归一化。
+    # 否则 Windows 上拼出的 HTML 是 CRLF、Linux/CI 上是 LF，
+    # 同一份源码在两边产出字节不同，"产物可复现"就是假的。
+    with open(path, encoding='utf-8', newline='') as f:
+        return f.read().replace('\r\n', '\n')
 
 
 def main():
@@ -35,6 +38,10 @@ def main():
     e2 = read('engine2.js')
     ui = read('ui.js')
     bridge = read('android-bridge.js')
+    # 内联进 <script> 的代码里出现 </script> 会让页面从中间截断
+    for part in (bgdata, e1, e2, ui, bridge):
+        if '</script' in part.lower():
+            raise SystemExit('inline script contains a closing </script> tag; the assembled page would break')
 
     html = f'''<!DOCTYPE html>
 <html lang="zh-CN">
@@ -66,7 +73,7 @@ def main():
 
     os.makedirs(DIST, exist_ok=True)
     out = os.path.join(DIST, 'index.html')
-    with open(out, 'w', encoding='utf-8') as f:
+    with open(out, 'w', encoding='utf-8', newline='\n') as f:
         f.write(html)
     print('built %s (%d bytes)' % (out, len(html.encode('utf-8'))))
 
