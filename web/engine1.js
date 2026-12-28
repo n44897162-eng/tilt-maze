@@ -201,6 +201,123 @@ function pathRuns(path) {
   return runs;
 }
 
+/* 目标墙格除指定开放邻居外，其余三个方向都必须是墙（死胡同壁龛） */
+function onlyOpenNeighbor(g, cols, rows, x, y, ox, oy) {
+  var nb = [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]];
+  for (var i = 0; i < 4; i++) {
+    var nx = nb[i][0], ny = nb[i][1];
+    if (nx === ox && ny === oy) continue;
+    if (openAt(g, cols, rows, nx, ny)) return false;
+  }
+  return true;
+}
+
+/* 从出生点做可达性 BFS：熔岩阻挡；门只有在对应压力板可达时才打开。
+   返回 { seen, doors }，doors 记录最终可开启的门格索引。 */
+function reachableCells(L) {
+  var cols = L.cols, rows = L.rows, g = L.grid, tiles = L.tiles;
+  var openDoors = {};
+  var seen = new Uint8Array(cols * rows);
+  var sx = Math.floor(L.spawn.x), sy = Math.floor(L.spawn.y);
+  if (sx < 0 || sy < 0 || sx >= cols || sy >= rows) return { seen: seen, doors: openDoors };
+  var start = sy * cols + sx;
+  if (tiles[start] === T_LAVA) return { seen: seen, doors: openDoors };
+  if (g[start] === 1 && !L.doors[start]) return { seen: seen, doors: openDoors };
+  for (var iter = 0; iter < 16; iter++) {
+    seen = new Uint8Array(cols * rows);
+    var q = [start]; seen[start] = 1;
+    var head = 0;
+    while (head < q.length) {
+      var i = q[head++], x = i % cols, y = (i - x) / cols;
+      var nb = [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]];
+      for (var j = 0; j < 4; j++) {
+        var nx = nb[j][0], ny = nb[j][1];
+        if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+        var k = ny * cols + nx;
+        if (seen[k] || tiles[k] === T_LAVA) continue;
+        if (L.doors[k]) { if (!openDoors[k]) continue; }
+        else if (g[k] === 1) continue;
+        seen[k] = 1; q.push(k);
+      }
+    }
+    var changed = false;
+    for (var p = 0; p < L.plates.length; p++) {
+      var pl = L.plates[p];
+      var pi = Math.floor(pl.y) * cols + Math.floor(pl.x);
+      if (seen[pi] && !openDoors[pl.door]) { openDoors[pl.door] = 1; changed = true; }
+    }
+    if (!changed) break;
+  }
+  return { seen: seen, doors: openDoors };
+}
+
+function buildFinalPath(L, reach) {
+  var cols = L.cols, rows = L.rows;
+  var sx = Math.floor(L.spawn.x), sy = Math.floor(L.spawn.y);
+  var tx = Math.floor(L.hole.x), ty = Math.floor(L.hole.y);
+  var start = sy * cols + sx, goal = ty * cols + tx;
+  if (!reach.seen[start] || !reach.seen[goal]) return null;
+  var prev = new Int32Array(cols * rows).fill(-2);
+  prev[start] = -1;
+  var q = [start], head = 0;
+  while (head < q.length) {
+    var i = q[head++];
+    if (i === goal) break;
+    var x = i % cols, y = (i - x) / cols;
+    var nb = [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]];
+    for (var j = 0; j < 4; j++) {
+      var nx = nb[j][0], ny = nb[j][1];
+      if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+      var k = ny * cols + nx;
+      if (prev[k] !== -2 || !reach.seen[k]) continue;
+      prev[k] = i; q.push(k);
+    }
+  }
+  if (prev[goal] === -2) return null;
+  var path = [], cur = goal;
+  while (cur !== -1) { path.push([cur % cols, Math.floor(cur / cols)]); cur = prev[cur]; }
+  path.reverse();
+  return path;
+}
+
+function finalizeLevel(L) {
+  var reach = reachableCells(L);
+  var p = buildFinalPath(L, reach);
+  if (!p) return null;
+  L.pathLen = Math.max(4, p.length);
+  L.par = Math.max(8, Math.ceil(L.pathLen * 0.42) + 2);
+  return p;
+}
+
+function gemCellBlocked(L, idx) {
+  var x = idx % L.cols, y = Math.floor(idx / L.cols);
+  var cx = x + 0.5, cy = y + 0.5;
+  if (Math.abs(cx - L.hole.x) < 0.7 && Math.abs(cy - L.hole.y) < 0.7) return true;
+  var i;
+  for (i = 0; i < L.bumpers.length; i++) {
+    if (Math.abs(L.bumpers[i].x - cx) < 0.6 && Math.abs(L.bumpers[i].y - cy) < 0.6) return true;
+  }
+  for (i = 0; i < L.magnets.length; i++) {
+    if (Math.abs(L.magnets[i].x - cx) < 0.6 && Math.abs(L.magnets[i].y - cy) < 0.6) return true;
+  }
+  for (i = 0; i < L.checkpoints.length; i++) {
+    if (Math.abs(L.checkpoints[i].x - cx) < 0.6 && Math.abs(L.checkpoints[i].y - cy) < 0.6) return true;
+  }
+  for (i = 0; i < L.plates.length; i++) {
+    if (Math.abs(L.plates[i].x - cx) < 0.6 && Math.abs(L.plates[i].y - cy) < 0.6) return true;
+  }
+  for (i = 0; i < L.portals.length; i++) {
+    if ((Math.abs(L.portals[i].ax - cx) < 0.6 && Math.abs(L.portals[i].ay - cy) < 0.6) ||
+        (Math.abs(L.portals[i].bx - cx) < 0.6 && Math.abs(L.portals[i].by - cy) < 0.6)) return true;
+  }
+  for (i = 0; i < L.movers.length; i++) {
+    var m = L.movers[i];
+    if (Math.abs(m.x - cx) < 0.6 && Math.abs(m.y - cy) < 0.6) return true;
+    if (Math.abs(m.x + m.dx - cx) < 0.6 && Math.abs(m.y + m.dy - cy) < 0.6) return true;
+  }
+  return false;
+}
+
 /* ===================================================================
    教学关（1-10）：全部手工摆位，每关只教一件事
    =================================================================== */
@@ -383,8 +500,30 @@ var GATE = {
   fog: 0.965
 };
 
-/* 签名去重表：固定关卡与无限模式共用，保证任何两关不会一模一样 */
+/* 无限模式签名去重表：有界，只保留最近 SIG_MAX 层，避免无限增长 */
 var SIG_SEEN = {};
+var SIG_ORDER = [];
+var SIG_MAX = 512;
+var ENDLESS_CACHE = {};
+
+function sigRemember(sig, n) {
+  if (SIG_SEEN[sig] === undefined) {
+    SIG_SEEN[sig] = n;
+    SIG_ORDER.push(sig);
+    while (SIG_ORDER.length > SIG_MAX) {
+      var old = SIG_ORDER.shift();
+      delete SIG_SEEN[old];
+    }
+  } else {
+    SIG_SEEN[sig] = n;
+  }
+}
+
+function resetEndlessCache() {
+  ENDLESS_CACHE = {};
+  SIG_SEEN = {};
+  SIG_ORDER = [];
+}
 
 function sigOf(L) {
   var parts = [L.cols + 'x' + L.rows + ':' + L.tiles.join('') + ':' +
@@ -405,44 +544,50 @@ function sigOf(L) {
 }
 
 /* ---------- 可解性校验 ----------
-   不变量：
-   1) 起点与洞口在"墙即阻"的图上连通（生成时用 BFS 最远两点天然成立）
-   2) 主路径上不含熔岩
-   3) 压力板的路径位置必须早于它控制的门（否则可能开着门前没踩板）
-   4) 门只允许出现在主路径之外的旁支上，或踏板确实在必经位置
+   不变量（在全部机关放置完成后的最终网格上检查）：
+   1) 起点与洞口连通：熔岩阻挡，门只有压力板可达时才可通行
+   2) 最终最短路不穿墙、不穿熔岩、不穿未开启的门
+   3) 每扇门都有可达的压力板，保证门一定能打开
+   4) 每颗宝石都在可达格上
 */
 function validateLevel(L, path) {
   if (!path || path.length < 2) return false;
   var cols = L.cols, rows = L.rows;
   var holeI = Math.floor(L.hole.y) * cols + Math.floor(L.hole.x);
   var spawnI = Math.floor(L.spawn.y) * cols + Math.floor(L.spawn.x);
-  if (L.tiles[holeI] === T_LAVA) return false;
-  if (L.tiles[spawnI] === T_LAVA) return false;
+  if (L.tiles[holeI] === T_LAVA || L.tiles[spawnI] === T_LAVA) return false;
+  if (L.grid[holeI] === 1 || L.grid[spawnI] === 1) return false;
 
-  var pathIdx = {};
-  for (var i = 0; i < path.length; i++) {
-    var pi = path[i][1] * cols + path[i][0];
-    pathIdx[pi] = i;
-    if (L.tiles[pi] === T_LAVA) return false;   /* 主路径不许有熔岩 */
-  }
-  /* 门：踏板必须落在主路径更早的位置 */
+  var reach = reachableCells(L);
+  if (!reach.seen[spawnI] || !reach.seen[holeI]) return false;
+
   for (var k in L.doors) {
-    var doorI = parseInt(k, 10);
-    var best = -1;
-    for (var p = 0; p < path.length; p++) {
-      var ci = path[p][1] * cols + path[p][0];
-      var dx = Math.abs(ci % cols - doorI % cols), dy = Math.abs(Math.floor(ci / cols) - Math.floor(doorI / cols));
-      if (dx + dy <= 2) { best = p; break; }
+    if (!reach.doors[k]) return false;
+  }
+
+  var sx = Math.floor(L.spawn.x), sy = Math.floor(L.spawn.y);
+  var hx = Math.floor(L.hole.x), hy = Math.floor(L.hole.y);
+  if (path[0][0] !== sx || path[0][1] !== sy) return false;
+  var last = path[path.length - 1];
+  if (last[0] !== hx || last[1] !== hy) return false;
+  for (var i = 0; i < path.length; i++) {
+    var px = path[i][0], py = path[i][1];
+    if (px < 0 || py < 0 || px >= cols || py >= rows) return false;
+    var pi = py * cols + px;
+    if (L.tiles[pi] === T_LAVA) return false;
+    if (L.doors[pi]) { if (!reach.doors[pi]) return false; }
+    else if (L.grid[pi] === 1) return false;
+    if (i > 0) {
+      var ddx = Math.abs(px - path[i - 1][0]), ddy = Math.abs(py - path[i - 1][1]);
+      if (ddx + ddy !== 1) return false;
     }
-    if (best < 0) return false;              /* 门离主路太远，玩家可能永远踩不到板 */
-    var ok = false;
-    for (var p2 = 0; p2 < L.plates.length; p2++) {
-      if (L.plates[p2].door !== doorI) continue;
-      var px = Math.floor(L.plates[p2].x), py = Math.floor(L.plates[p2].y);
-      var pIdx = pathIdx[py * cols + px];
-      if (pIdx !== undefined && pIdx <= best) ok = true;
-    }
-    if (!ok) return false;
+  }
+
+  for (var gi = 0; gi < L.gems.length; gi++) {
+    var gx = Math.floor(L.gems[gi].x), gy = Math.floor(L.gems[gi].y);
+    if (gx < 0 || gy < 0 || gx >= cols || gy >= rows) return false;
+    var gidx = gy * cols + gx;
+    if (L.tiles[gidx] === T_LAVA || !reach.seen[gidx]) return false;
   }
   return true;
 }
@@ -524,6 +669,7 @@ function buildRandom(id, d, seed, isEndless) {
   }
 
   var mech = [];
+  var moverCells = {};
 
   /* ---- 宝石 ---- */
   if (d >= GATE.gem) {
@@ -675,7 +821,7 @@ function buildRandom(id, d, seed, isEndless) {
         }
       }
       if (!areaOk) continue;
-      L.fans.push({ x: fx - 0.5, y: fy - 0.5, w: 3, h: 3, dx: d4[0], dy: d4[1] });
+      L.fans.push({ x: fx - 1, y: fy - 1, w: 3, h: 3, dx: d4[0], dy: d4[1] });
       fn++;
     }
     if (fn) mech.push('风扇');
@@ -696,14 +842,16 @@ function buildRandom(id, d, seed, isEndless) {
         if (vy2 + py < 1 || vy2 + py > rows - 2) continue;
         var wi2 = (vy2 + py) * cols + vx2;
         if (g[wi2] !== 1 || L.rub[wi2]) continue;
-        g[wi2] = 0; pdy = py;
+        if (!onlyOpenNeighbor(g, cols, rows, vx2, vy2 + py, vx2, vy2)) continue;
+        g[wi2] = 0; pdy = py; moverCells[wi2] = 1;
       } else if (vCorr) {
         var px3 = rng() < 0.5 ? -1 : 1;
         if (vx2 + px3 < 1 || vx2 + px3 > cols - 2) px3 = -px3;
         if (vx2 + px3 < 1 || vx2 + px3 > cols - 2) continue;
         var wi3 = vy2 * cols + (vx2 + px3);
         if (g[wi3] !== 1 || L.rub[wi3]) continue;
-        g[wi3] = 0; pdx = px3;
+        if (!onlyOpenNeighbor(g, cols, rows, vx2 + px3, vy2, vx2, vy2)) continue;
+        g[wi3] = 0; pdx = px3; moverCells[wi3] = 1;
       } else continue;
       L.movers.push({
         x: vx2 + 0.5, y: vy2 + 0.5, dx: pdx, dy: pdy,
@@ -736,6 +884,7 @@ function buildRandom(id, d, seed, isEndless) {
       var lx = 1 + Math.floor(rng() * (cols - 2)), ly = 1 + Math.floor(rng() * (rows - 2));
       var li = ly * cols + lx;
       if (g[li] !== 0 || onPath[li]) continue;
+      if (moverCells[li]) continue;
       if (Math.abs(lx - sx) + Math.abs(ly - sy) < 4) continue;
       if (L.tiles[li] !== 0) continue;
       var onGem = false;
@@ -777,14 +926,14 @@ function buildRandom(id, d, seed, isEndless) {
     for (var g2 = 0; g2 < gr.length && placed < 1; g2++) {
       var run = gr[g2];
       if (run.dy === 0 && run.len >= 4) {
-        var cx6 = run.dx > 0 ? run.start : run.end - 1;
-        var c6 = path[cx6];
-        L.gravs.push({ x: c6[0], y: c6[1], w: run.len - 1, h: 1, dx: run.dx, dy: 0, a: 3.5 });
+        var c6a = path[run.start], c6b = path[run.end];
+        var gx6 = Math.min(c6a[0], c6b[0]), gy6 = c6a[1];
+        L.gravs.push({ x: gx6, y: gy6, w: run.len, h: 1, dx: run.dx, dy: 0, a: 3.5 });
         placed = 1;
       } else if (run.dx === 0 && run.len >= 4) {
-        var cy6 = run.dy > 0 ? run.start : run.end - 1;
-        var c7 = path[cy6];
-        L.gravs.push({ x: c7[0], y: c7[1], w: 1, h: run.len - 1, dx: 0, dy: run.dy, a: 3.5 });
+        var c7a = path[run.start], c7b = path[run.end];
+        var gx7 = c7a[0], gy7 = Math.min(c7a[1], c7b[1]);
+        L.gravs.push({ x: gx7, y: gy7, w: 1, h: run.len, dx: 0, dy: run.dy, a: 3.5 });
         placed = 1;
       }
     }
@@ -804,7 +953,11 @@ function buildRandom(id, d, seed, isEndless) {
   if (d >= GATE.fog && rng() < 0.35) { L.fog = true; mech.push('迷雾'); }
 
   L.desc = mech.length ? mech.join(' · ') : '基础移动';
-  return { L: L, path: path };
+
+  /* 所有机关就位后：按最终网格重算可达性与最短路（熔岩/未开启门视为阻挡） */
+  fixGems(L);
+  var finalPath = finalizeLevel(L);
+  return { L: L, path: finalPath };
 }
 
 /* ---------- 固定关卡（11-310） ---------- */
@@ -812,13 +965,13 @@ function generateLevel(id) {
   id = clamp(Math.round(id), 1, TOTAL_LEVELS);
   if (id <= TUT_N) {
     var T = tutorialLevel(id);
-    var tp = shortestPath(T.grid, T.cols, T.rows,
+    fixGems(T);
+    var tp = finalizeLevel(T) || shortestPath(T.grid, T.cols, T.rows,
       Math.floor(T.spawn.x), Math.floor(T.spawn.y),
       Math.floor(T.hole.x), Math.floor(T.hole.y)) || [[1, 1], [2, 1]];
     T.par = Math.max(8, Math.ceil(Math.max(4, tp.length) * 0.42) + 3);
     T.pathLen = tp.length;
     T.dval = Math.round((0.1 + (id - 1) * 0.06) * 10) / 10;
-    fixGems(T);
     return T;
   }
   var n = id - TUT_N;                 // 1..300
@@ -834,66 +987,87 @@ function generateLevel(id) {
     break;
   }
   if (!L) {
-    /* 极端兜底：退化为更开阔的一关，保证一定能玩 */
-    var res2 = buildRandom(id, Math.max(0, d - 0.25), (id * 7919) % 4294967296, false);
-    L = res2.L; path = res2.path;
+    /* 极端兜底：逐步降低难度并换种子，直到通过 validateLevel */
+    for (var fb = 0; fb < 24 && !L; fb++) {
+      var fd = Math.max(0, d - 0.25 - fb * 0.05);
+      var fseed = ((id * 7919) % 4294967296 + fb * 104729) % 4294967296;
+      var res2 = buildRandom(id, fd, fseed, false);
+      if (!validateLevel(res2.L, res2.path)) continue;
+      L = res2.L; path = res2.path;
+    }
   }
+  if (!L) throw new Error('generateLevel: failed to build valid level ' + id);
   L.name = baseName;
   L.dval = Math.round((0.6 + d * 4.4) * 10) / 10;
-  fixGems(L);
   return L;
 }
 
 /* ---------- 无限模式：按序号无限生成 ---------- */
 function generateEndless(n) {
   n = Math.max(1, Math.round(n));
+  if (ENDLESS_CACHE[n]) return ENDLESS_CACHE[n];
   /* 前 100 层缓慢升到满难度，之后靠随机布局维持挑战 */
   var d = Math.min(1, Math.pow((n - 1) / 100, 0.72));
   var L = null, path = null;
-  for (var attempt = 0; attempt < 10; attempt++) {
-    var seed = (90001 + n * 7919 + attempt * 104729) % 4294967296;
-    var res = buildRandom(0, d, seed, true);
-    if (!validateLevel(res.L, res.path)) continue;
+  function accept(res) {
+    if (!validateLevel(res.L, res.path)) return false;
+    res.L.ch = 11;
+    res.L.endless = n;
+    res.L.name = '深渊 ' + (n < 10 ? '0' + n : n);
+    res.L.dval = Math.round((0.8 + d * 5.2) * 10) / 10;
     var sig = sigOf(res.L);
-    if (SIG_SEEN[sig]) continue;
-    SIG_SEEN[sig] = 1;
+    if (SIG_SEEN[sig] !== undefined && SIG_SEEN[sig] !== n) return false;
     L = res.L; path = res.path;
-    break;
+    sigRemember(sig, n);
+    return true;
+  }
+  for (var attempt = 0; attempt < 10 && !L; attempt++) {
+    var seed = (90001 + n * 7919 + attempt * 104729) % 4294967296;
+    accept(buildRandom(0, d, seed, true));
   }
   if (!L) {
-    var res2 = buildRandom(0, Math.max(0, d - 0.3), (90001 + n * 104729) % 4294967296, true);
-    L = res2.L; path = res2.path;
+    for (var fb = 0; fb < 24 && !L; fb++) {
+      var fd = Math.max(0, d - 0.3 - fb * 0.04);
+      var fseed = (90001 + n * 104729 + fb * 7919) % 4294967296;
+      accept(buildRandom(0, fd, fseed, true));
+    }
   }
-  L.ch = 11;
-  L.endless = n;
-  L.name = '深渊 ' + (n < 10 ? '0' + n : n);
-  L.dval = Math.round((0.8 + d * 5.2) * 10) / 10;
-  fixGems(L);
+  if (!L) throw new Error('generateEndless: failed to build valid endless level ' + n);
+  ENDLESS_CACHE[n] = L;
   return L;
 }
 
 /* 宝石落点兜底：教学关是手写坐标，可能不小心写进墙里；
-   随机关也可能因后续机关改动而失效。统一在交付关卡前校正一次。 */
+   随机关也可能因后续机关改动而失效。统一在交付关卡前校正一次，
+   只落在从出生点可达（熔岩阻挡、门按压力板可达性开启）的格子上。 */
 function fixGems(L) {
   var cols = L.cols, rows = L.rows, g = L.grid, used = {};
+  var reach = reachableCells(L);
+  function validCell(k, strict) {
+    if (g[k] !== 0) return false;
+    if (L.tiles[k] === T_LAVA) return false;
+    if (!reach.seen[k]) return false;
+    if (used[k]) return false;
+    if (strict && gemCellBlocked(L, k)) return false;
+    return true;
+  }
   for (var i = 0; i < L.gems.length; i++) {
     var gm = L.gems[i];
     var gx = Math.floor(gm.x), gy = Math.floor(gm.y);
     var idx = gy * cols + gx;
     var inBoard = gx > 0 && gy > 0 && gx < cols - 1 && gy < rows - 1;
-    var ok = inBoard && g[idx] === 0 && L.tiles[idx] !== T_LAVA &&
-      !(Math.abs(gm.x - L.hole.x) < 0.7 && Math.abs(gm.y - L.hole.y) < 0.7);
-    if (ok && !used[idx]) { used[idx] = 1; continue; }
+    if (inBoard && validCell(idx, true)) { used[idx] = 1; continue; }
 
     var best = null, bk = -1, bd = 1e9;
-    for (var y = 1; y < rows - 1; y++) {
-      for (var x = 1; x < cols - 1; x++) {
-        var k = y * cols + x;
-        if (g[k] !== 0 || used[k] || L.tiles[k] === T_LAVA) continue;
-        var cx = x + 0.5, cy = y + 0.5;
-        if (Math.abs(cx - L.hole.x) < 0.7 && Math.abs(cy - L.hole.y) < 0.7) continue;
-        var d = (cx - gm.x) * (cx - gm.x) + (cy - gm.y) * (cy - gm.y);
-        if (d < bd) { bd = d; best = [cx, cy]; bk = k; }
+    for (var pass = 0; pass < 2 && !best; pass++) {
+      for (var y = 1; y < rows - 1; y++) {
+        for (var x = 1; x < cols - 1; x++) {
+          var k = y * cols + x;
+          if (!validCell(k, pass === 0)) continue;
+          var cx = x + 0.5, cy = y + 0.5;
+          var d = (cx - gm.x) * (cx - gm.x) + (cy - gm.y) * (cy - gm.y);
+          if (d < bd) { bd = d; best = [cx, cy]; bk = k; }
+        }
       }
     }
     if (best) { gm.x = best[0]; gm.y = best[1]; used[bk] = 1; }

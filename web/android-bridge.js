@@ -32,8 +32,27 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', setup);
   else setup();
 
-  /* 返回键：局内返回 = 暂停 / 继续；菜单里逐级退回；标题页才真正退出 */
+  /* 返回键：先处理覆盖界面（设置 / 操作说明），再按游戏状态处理 */
   window.onAndroidBack = function () {
+    var settings = document.getElementById('screen-settings');
+    if (settings && !settings.classList.contains('hide')) {
+      if (UI._fromPause) {
+        UI._fromPause = false;
+        UI.hideAll();
+        if (Game.state === 'paused') document.getElementById('panel-pause').classList.remove('hide');
+        return true;
+      }
+      UI.show('title');
+      return true;
+    }
+    var panels = document.querySelectorAll('#ui > .panel');
+    for (var i = 0; i < panels.length; i++) {
+      var p = panels[i];
+      if (p.id !== 'panel-pause' && p.id !== 'panel-result') {
+        p.remove();
+        return true;
+      }
+    }
     var st = Game.state;
     if (st === 'playing' || st === 'dying' || st === 'ready') { UI.pause(); return true; }
     if (st === 'paused') { UI.resume(); return true; }
@@ -47,9 +66,16 @@
     return true;
   };
 
-  /* 切后台：暂停并静音 */
+  /* 切后台：暂停 playing/ready/dying 并静音 */
   window.__nativePause = function () {
-    if (Game.state === 'playing') UI.pause();
+    var st = Game.state;
+    if (st === 'playing' || st === 'ready' || st === 'dying') UI.pause();
+    if (typeof Snd !== 'undefined') {
+      if (Snd.stopRoll) Snd.stopRoll();
+      if (Snd.ctx && Snd.ctx.state === 'running' && Snd.ctx.suspend) {
+        try { Snd.ctx.suspend(); } catch (e) { }
+      }
+    }
   };
   window.__nativeResume = function () {
     if (Snd.ctx && Snd.ctx.state === 'suspended') Snd.ctx.resume();

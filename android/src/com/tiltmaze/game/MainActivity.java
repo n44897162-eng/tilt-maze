@@ -125,12 +125,12 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private void loadGame() {
         try {
-            InputStream is = getAssets().open("index.html");
             ByteArrayOutputStream bos = new ByteArrayOutputStream(262144);
             byte[] buf = new byte[16384];
             int n;
-            while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
-            is.close();
+            try (InputStream is = getAssets().open("index.html")) {
+                while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+            }
             String html = new String(bos.toByteArray(), "UTF-8");
             /* 用虚拟 https origin 加载，避免 file:// 下 localStorage 被限制 */
             web.loadDataWithBaseURL(BASE_URL, html, "text/html", "UTF-8", null);
@@ -187,11 +187,12 @@ public class MainActivity extends Activity implements SensorEventListener {
             if (acc != null) sm.registerListener(this, acc, SensorManager.SENSOR_DELAY_FASTEST);
         }
         if (web != null) web.onResume();
-        /* 回到前台：让游戏自动暂停，避免后台掉球 */
-        if (web != null) {
-            web.post(new Runnable() {
+        /* 回到前台：恢复音频与传感器状态，避免后台掉球 */
+        final WebView w = web;
+        if (w != null) {
+            w.post(new Runnable() {
                 public void run() {
-                    web.evaluateJavascript("window.__nativeResume&&window.__nativeResume()", null);
+                    if (web == w) w.evaluateJavascript("window.__nativeResume&&window.__nativeResume()", null);
                 }
             });
         }
@@ -201,9 +202,23 @@ public class MainActivity extends Activity implements SensorEventListener {
     protected void onPause() {
         super.onPause();
         if (sm != null) sm.unregisterListener(this);
-        if (web != null) {
-            web.evaluateJavascript("window.__nativePause&&window.__nativePause()", null);
-            web.onPause();
+        final WebView w = web;
+        if (w != null) {
+            final boolean[] done = { false };
+            final Runnable pauseWebView = new Runnable() {
+                public void run() {
+                    if (done[0]) return;
+                    done[0] = true;
+                    if (web == w) w.onPause();
+                }
+            };
+            w.evaluateJavascript("window.__nativePause&&window.__nativePause()", new android.webkit.ValueCallback<String>() {
+                @Override
+                public void onReceiveValue(String value) {
+                    pauseWebView.run();
+                }
+            });
+            w.postDelayed(pauseWebView, 120);
         }
     }
 

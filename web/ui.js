@@ -31,6 +31,7 @@ var UI = {
     this.el('hint').classList.add('hide');
     this.el('tools').classList.add('hide');
     if (name === 'title') {
+      Snd.stopRoll();
       Game.level = null; Game.state = 'idle'; this.refreshMenu();
       this.el('hud').classList.add('dim');
       this.el('panel-result').classList.add('hide');
@@ -82,14 +83,14 @@ var UI = {
       d.querySelector('.f2').textContent = unlocked ? (cl >= c.n ? '已完成' : '进行中 ' + cl + '/' + c.n) : '未解锁';
       var lm = d.querySelector('.lockmsg');
       if (unlocked) lm.parentNode.removeChild(lm);
-      else lm.textContent = '前 ' + (c.i - 1) + ' 章各通关 2/3 · 还差 ' + Math.max(0, Save.chapNeed(c.i) - Save.clearedTotal()) + ' 关';
+      else lm.textContent = '前 ' + (c.i - 1) + ' 章各通关 2/3 · 还差 ' + Save.chapRemaining(c.i) + ' 关';
       host.appendChild(d);
     }
   },
 
   openChapter: function (ch) {
     if (!Save.unlockedChap(ch)) {
-      this.toast('再通关 ' + Math.max(0, Save.chapNeed(ch) - Save.clearedTotal()) + ' 关即可解锁本章');
+      this.toast('再通关 ' + Save.chapRemaining(ch) + ' 关即可解锁本章');
       this.show('chapters');
       return;
     }
@@ -303,8 +304,9 @@ var UI = {
       ? ('第 ' + (Save.d.endlessBest || this.endlessN) + ' 层')
       : fmtTime(Save.d.best[L.id]);
     var sEl = this.el('resStars').children;
-    for (var i = 0; i < 3; i++) { sEl[i].className = ''; sEl[i].style.animation = 'none'; }
+    for (var i = 0; i < 3; i++) { sEl[i].className = ''; sEl[i].style.animation = ''; }
     P.classList.remove('hide');
+    void P.offsetWidth;
     for (var j = 0; j < stars; j++) {
       (function (k) {
         setTimeout(function () {
@@ -421,7 +423,7 @@ var UI = {
     this.bindSeg('segCtrl', 'ctrl', function (v) { return v; });
     this.bindSwitch('swInvertX', 'invertX');
     this.bindSwitch('swInvert', 'invertY');
-    this.bindSwitch('swSound', 'sound');
+    this.bindSwitch('swSound', 'sound', function () { self.onSoundToggle(); });
     this.bindSwitch('swHaptic', 'haptic');
     this.bindSwitch('swReduce', 'reduce');
     this.bindSwitch('swSkip', 'allowSkip', function () { self.syncSkipBtn(); });
@@ -482,6 +484,9 @@ var UI = {
     this.el('swSkip').classList.toggle('on', !!s.allowSkip);
     this.syncSkipBtn();
   },
+  onSoundToggle: function () {
+    if (!Save.d.settings.sound) Snd.stopRoll();
+  },
 
   calibrate: function () {
     if (Input.mode === 'gyro') {
@@ -500,6 +505,7 @@ var UI = {
       Game.start();
     }
     Game.pause();
+    Snd.stopRoll();
     this.el('panel-pause').classList.remove('hide');
     this.el('hint').classList.add('hide');
     this.el('hud').classList.add('dim');
@@ -516,6 +522,9 @@ var UI = {
     else this.reallyStart(this.curId, 0);
   },
   quitToLevels: function () {
+    clearTimeout(this._introT);
+    var it = this.el('intro'); if (it) it.classList.add('hide');
+    Snd.stopRoll();
     this.el('panel-pause').classList.add('hide');
     this.el('panel-result').classList.add('hide');
     this.el('hud').classList.add('dim');
@@ -534,6 +543,8 @@ var UI = {
     }
     Save.d = Save.def();
     Save.flush();
+    if (typeof resetEndlessCache === 'function') resetEndlessCache();
+    Snd.stopRoll();
     applyTuning();
     this.syncSettings();
     this.refreshMenu();
@@ -639,5 +650,10 @@ if (document.readyState === 'loading') {
 
 /* 切后台自动暂停 */
 document.addEventListener('visibilitychange', function () {
-  if (document.hidden && UI.inited && Game.state === 'playing') UI.pause();
+  if (!document.hidden || !UI.inited) return;
+  var st = Game.state;
+  if (st === 'playing' || st === 'ready' || st === 'dying') {
+    UI.pause();
+    Snd.stopRoll();
+  }
 });

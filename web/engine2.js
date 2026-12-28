@@ -4,6 +4,33 @@
 
 /* ---------- 存档 ---------- */
 var SAVE_KEY = 'tiltmaze.save.v2';
+function isPlainObj(v) {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+function normFinite(v, def) {
+  var n = typeof v === 'number' ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN);
+  return isFinite(n) ? n : def;
+}
+function normNonNegInt(v, def) {
+  var n = normFinite(v, NaN);
+  if (!isFinite(n)) return def;
+  n = Math.floor(n);
+  return n >= 0 ? n : def;
+}
+function normNumMap(obj, conv) {
+  var out = {};
+  if (!isPlainObj(obj)) return out;
+  for (var k in obj) {
+    if (!Object.prototype.hasOwnProperty.call(obj, k)) continue;
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    var n = normFinite(obj[k], NaN);
+    if (!isFinite(n)) continue;
+    var v = conv(n);
+    if (v === null || v === undefined) continue;
+    out[k] = v;
+  }
+  return out;
+}
 var Save = {
   d: null,
   def: function () {
@@ -19,28 +46,50 @@ var Save = {
     };
   },
   load: function () {
-    try {
-      var raw = localStorage.getItem(SAVE_KEY);
-      this.d = raw ? JSON.parse(raw) : this.def();
-    } catch (e) { this.d = this.def(); }
-    if (!this.d || !this.d.stars || typeof this.d.stars !== 'object') this.d = this.def();
     var base = this.def();
-    if (!this.d.settings) this.d.settings = base.settings;
-    for (var k in base.settings) {
-      if (this.d.settings[k] === undefined) this.d.settings[k] = base.settings[k];
-    }
-    if (!this.d.skip) this.d.skip = {};
-    if (this.d.endless === undefined) this.d.endless = 0;
-    if (this.d.endlessBest === undefined) this.d.endlessBest = 0;
+    var raw = null;
+    try { raw = localStorage.getItem(SAVE_KEY); } catch (e) { raw = null; }
+    var parsed = null;
+    if (raw) { try { parsed = JSON.parse(raw); } catch (e) { parsed = null; } }
+    if (!isPlainObj(parsed)) parsed = {};
+    var d = base;
+    d.stars = normNumMap(parsed.stars, function (n) {
+      return n >= 0 ? Math.min(3, Math.floor(n)) : null;
+    });
+    d.best = normNumMap(parsed.best, function (n) { return n >= 0 ? n : null; });
+    d.gems = normNumMap(parsed.gems, function (n) { return n >= 0 ? n : null; });
+    d.skip = normNumMap(parsed.skip, function (n) { return n >= 0 ? n : null; });
+    var s = isPlainObj(parsed.settings) ? parsed.settings : {};
+    d.settings = {
+      sens: clamp(normFinite(s.sens, base.settings.sens), 0.6, 3.2),
+      speed: clamp(normFinite(s.speed, base.settings.speed), 0.65, 1.45),
+      ctrl: (s.ctrl === 'auto' || s.ctrl === 'gyro' || s.ctrl === 'drag') ? s.ctrl : base.settings.ctrl,
+      invertX: typeof s.invertX === 'boolean' ? s.invertX : base.settings.invertX,
+      invertY: typeof s.invertY === 'boolean' ? s.invertY : base.settings.invertY,
+      sound: typeof s.sound === 'boolean' ? s.sound : base.settings.sound,
+      haptic: typeof s.haptic === 'boolean' ? s.haptic : base.settings.haptic,
+      reduce: typeof s.reduce === 'boolean' ? s.reduce : base.settings.reduce,
+      allowSkip: typeof s.allowSkip === 'boolean' ? s.allowSkip : base.settings.allowSkip
+    };
+    d.endless = normNonNegInt(parsed.endless, base.endless);
+    d.endlessBest = normNonNegInt(parsed.endlessBest, base.endlessBest);
+    d.last = normNonNegInt(parsed.last, base.last);
+    d.skin = normNonNegInt(parsed.skin, base.skin);
+    this.d = d;
     return this.d;
   },
   flush: function () {
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(this.d)); } catch (e) { }
   },
-  starsOf: function (id) { return this.d.stars[id] || 0; },
-  cleared: function (id) { return !!(this.d.stars[id] || this.d.skip[id]); },
+  starsOf: function (id) { return Number(this.d.stars[id]) || 0; },
+  cleared: function (id) { return !!(Number(this.d.stars[id]) || Number(this.d.skip[id])); },
   total: function () {
-    var s = 0; for (var k in this.d.stars) s += this.d.stars[k] || 0; return s;
+    var s = 0;
+    for (var k in this.d.stars) {
+      if (!Object.prototype.hasOwnProperty.call(this.d.stars, k)) continue;
+      s += Number(this.d.stars[k]) || 0;
+    }
+    return s;
   },
   clearedTotal: function () {
     var n = 0;
@@ -54,7 +103,7 @@ var Save = {
   },
   chapStars: function (ch) {
     var r = this.chapRange(ch), s = 0;
-    for (var i = r[0]; i <= r[1]; i++) s += this.d.stars[i] || 0;
+    for (var i = r[0]; i <= r[1]; i++) s += Number(this.d.stars[i]) || 0;
     return s;
   },
   chapCleared: function (ch) {
@@ -63,20 +112,32 @@ var Save = {
     return n;
   },
   chapMaxStars: function (ch) { return CHAPTERS[ch - 1].n * 3; },
-  /* 章节按顺序解锁：上一章通关 15 关即可进下一章（跳过也计入，避免卡死） */
   /* 解锁下一章：前面每章各通关 2/3 即可。按各章真实关数算，
      第一章只有 10 关，所以第二章只需 7 关而不是老的 15 关。 */
+  chapNeedOne: function (ch) {
+    var c = CHAPTERS[ch - 1];
+    return Math.ceil((c ? c.n : 30) * 2 / 3);
+  },
   chapNeed: function (ch) {
     var need = 0;
-    for (var i = 1; i < ch; i++) {
-      var c = CHAPTERS[i - 1];
-      need += Math.ceil((c ? c.n : 30) * 2 / 3);
-    }
+    for (var i = 1; i < ch; i++) need += this.chapNeedOne(i);
     return need;
+  },
+  chapRemaining: function (ch) {
+    var rem = 0;
+    for (var i = 1; i < ch; i++) {
+      var need = this.chapNeedOne(i);
+      var have = this.chapCleared(i);
+      if (have < need) rem += need - have;
+    }
+    return rem;
   },
   unlockedChap: function (ch) {
     if (ch <= 1) return true;
-    return this.clearedTotal() >= this.chapNeed(ch);
+    for (var i = 1; i < ch; i++) {
+      if (this.chapCleared(i) < this.chapNeedOne(i)) return false;
+    }
+    return true;
   },
   nextPlayable: function () {
     for (var i = 1; i <= TOTAL_LEVELS; i++) if (!this.cleared(i)) return i;
@@ -84,7 +145,9 @@ var Save = {
   },
   levelUnlocked: function (id) {
     if (id === 1) return true;
-    if (!this.unlockedChap(chapterOf(id))) return false;
+    var ch = chapterOf(id);
+    if (!this.unlockedChap(ch)) return false;
+    if (id === firstLevelOf(ch)) return true;
     return this.cleared(id - 1) || this.cleared(id);
   },
   /* 跳过本关：记为已通过但不给星 */
@@ -148,6 +211,16 @@ var Snd = {
     this.rollG.gain.setTargetAtTime(target, this.ctx.currentTime, 0.06);
     this.rollF.frequency.setTargetAtTime(300 + v * 900, this.ctx.currentTime, 0.08);
   },
+  stopRoll: function () {
+    if (!this.rollG) return;
+    var g = this.rollG.gain;
+    try {
+      if (this.ctx && g.setTargetAtTime) g.setTargetAtTime(0, this.ctx.currentTime, 0.05);
+      else g.value = 0;
+    } catch (e) {
+      try { g.value = 0; } catch (e2) { }
+    }
+  },
   hit: function (power) {
     if (!this.ready || !this.on()) return;
     var c = this.ctx, t = c.currentTime;
@@ -210,6 +283,7 @@ var Input = {
 
   drag: { on: false, ax: 0, ay: 0, cx: 0, cy: 0, x: 0, y: 0 },
   keys: {},
+  _lastB: 0, _lastG: 0, _gyroSeen: false, _lastGyroAt: 0, _flatT: 0, _noReadT: 0,
 
   init: function () {
     var self = this;
@@ -220,14 +294,35 @@ var Input = {
       var sb = Math.sin(b * Math.PI / 180), sg = Math.sin(g * Math.PI / 180);
       if (!self.hasReading) { self.sB = sb; self.sG = sg; }
       self.rawB = sb; self.rawG = sg; self.gz = Math.cos(b * Math.PI / 180);
-      self.hasReading = true; self.hasGyro = true;
+      self.hasReading = true;
+      self._lastGyroAt = Date.now();
+      /* 只有出现非零读数或明显变化才认定体感可用，避免零值事件锁死输入 */
+      var nonZero = Math.abs(b) > 0.5 || Math.abs(g) > 0.5;
+      var changed = self._gyroSeen && (Math.abs(b - self._lastB) > 0.5 || Math.abs(g - self._lastG) > 0.5);
+      self._lastB = b; self._lastG = g; self._gyroSeen = true;
+      if (nonZero || changed) {
+        self._flatT = 0;
+        if (!self.hasGyro) {
+          self.hasGyro = true;
+          self.applyMode(true);
+        }
+      }
       if (self.pendingCal) { self.pendingCal = false; self.doCalibrate(); }
     }, true);
     window.addEventListener('keydown', function (e) {
-      self.keys[e.key.toLowerCase()] = true;
-      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright'].indexOf(e.key.toLowerCase()) >= 0) e.preventDefault();
+      var k = (e.key || '').toLowerCase();
+      if (!k) return;
+      self.keys[k] = true;
+      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright'].indexOf(k) >= 0) e.preventDefault();
     });
-    window.addEventListener('keyup', function (e) { self.keys[e.key.toLowerCase()] = false; });
+    window.addEventListener('keyup', function (e) {
+      var k = (e.key || '').toLowerCase();
+      if (k) self.keys[k] = false;
+    });
+    window.addEventListener('blur', function () {
+      self.keys = {};
+      self.drag.on = false; self.drag.ax = 0; self.drag.ay = 0;
+    });
     this.bindDrag();
   },
 
@@ -238,9 +333,11 @@ var Input = {
     this.permAsked = true;
     if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
       return DeviceOrientationEvent.requestPermission().then(function (r) {
-        self.applyMode(r === 'granted');
-        return r === 'granted';
-      }).catch(function () { self.applyMode(false); return false; });
+        var ok = r === 'granted';
+        if (!ok) self.permAsked = false;
+        self.applyMode(ok && self.hasGyro);
+        return ok && self.hasGyro;
+      }).catch(function () { self.permAsked = false; self.applyMode(false); return false; });
     }
     return new Promise(function (res) {
       setTimeout(function () { self.applyMode(self.hasGyro); res(self.hasGyro); }, 260);
@@ -288,7 +385,8 @@ var Input = {
       self.drag.ax = dx; self.drag.ay = dy;
     }
     cv.addEventListener('pointerdown', function (e) {
-      if (self.mode !== 'drag') return;
+      if (e.isPrimary === false) return;
+      if (e.button !== undefined && e.button !== 0) return;
       self.drag.on = true; self.drag.cx = e.clientX - cv.getBoundingClientRect().left;
       self.drag.cy = e.clientY - cv.getBoundingClientRect().top;
       self.drag.ax = 0; self.drag.ay = 0;
@@ -310,9 +408,10 @@ var Input = {
            这里统一取反成"右倾为正"，与浏览器路径、和玩家直觉一致。 */
         this.rawG = -nv[0];
         this.rawB = nv[1];
-        if (!this.hasReading) { this.sG = nv[0]; this.sB = nv[1]; }
+        if (!this.hasReading) { this.sG = -nv[0]; this.sB = nv[1]; }
         if (this.pendingCal) { this.pendingCal = false; this.doCalibrate(); }
         this.hasReading = true; this.hasGyro = true;
+        this._lastGyroAt = Date.now();
       }
     }
     if (this.learning && this.hasReading) {
@@ -320,15 +419,49 @@ var Input = {
       this.learnG += this.rawG; this.learnB += this.rawB;
     }
 
-    var K = Save.d.settings.sens;
+    var K = (Save.d && Save.d.settings) ? Save.d.settings.sens : 1.8;
+
+    /* 拖拽 / 键盘：任何模式下都可作为后备输入 */
+    if (this.drag.on) {
+      this.ax = this.drag.ax * ACC_MAX; this.ay = this.drag.ay * ACC_MAX;
+      this.tiltX = this.drag.ax; this.tiltY = this.drag.ay;
+      return;
+    }
+    var kx = 0, ky = 0;
+    if (this.keys['arrowleft'] || this.keys['a']) kx -= 1;
+    if (this.keys['arrowright'] || this.keys['d']) kx += 1;
+    if (this.keys['arrowup'] || this.keys['w']) ky -= 1;
+    if (this.keys['arrowdown'] || this.keys['s']) ky += 1;
+    if (kx || ky) {
+      var m2 = Math.hypot(kx, ky);
+      this.ax = kx / m2 * ACC_MAX; this.ay = ky / m2 * ACC_MAX;
+      this.tiltX = kx / m2; this.tiltY = ky / m2;
+      return;
+    }
+
     if (this.mode === 'gyro' && this.hasReading) {
+      if (!this.nativeGet) {
+        /* 长时间零值/无变化读数：自动降级到拖拽，避免输入锁死 */
+        var now = Date.now();
+        var flat = Math.abs(this.rawG) < 0.004 && Math.abs(this.rawB) < 0.004;
+        if (flat) this._flatT = (this._flatT || 0) + dt; else this._flatT = 0;
+        var stale = this._lastGyroAt && (now - this._lastGyroAt > 1500);
+        if (this._flatT > 1.5 || stale) {
+          this.hasGyro = false;
+          this.applyMode(false);
+          this.ax = 0; this.ay = 0; this.tiltX = 0; this.tiltY = 0;
+          if (typeof UI !== 'undefined' && UI && UI.toast) UI.toast('未检测到有效体感数据，已切换为拖拽');
+          return;
+        }
+      }
       /* 18ms 低通：只用来压住加速度计噪声，绝不做角度积分或零点漂移 */
       var a = 1 - Math.exp(-dt / 0.018);
       this.sG = lerp(this.sG, this.rawG, a);
       this.sB = lerp(this.sB, this.rawB, a);
       var rg = this.sG - this.baseG, rb = this.sB - this.baseB;
-      if (Save.d.settings.invertX) rg = -rg;   /* 少数机型/横握时可手动翻转 */
-      if (Save.d.settings.invertY) rb = -rb;
+      var st = (Save.d && Save.d.settings) ? Save.d.settings : {};
+      if (st.invertX) rg = -rg;   /* 少数机型/横握时可手动翻转 */
+      if (st.invertY) rb = -rb;
 
       var mag = Math.hypot(rg, rb);
       if (mag < TILT_DZ) { this.ax = 0; this.ay = 0; this.tiltX = 0; this.tiltY = 0; return; }
@@ -341,24 +474,22 @@ var Input = {
       this.tiltX = rg; this.tiltY = rb;
       return;
     }
-    if (this.mode === 'gyro') { this.ax = 0; this.ay = 0; return; }
-
-    /* 拖拽 / 键盘（桌面或体感不可用时的退路） */
-    if (this.drag.on) {
-      this.ax = this.drag.ax * ACC_MAX; this.ay = this.drag.ay * ACC_MAX;
-      this.tiltX = this.drag.ax; this.tiltY = this.drag.ay;
-    } else {
-      var kx = 0, ky = 0;
-      if (this.keys['arrowleft'] || this.keys['a']) kx -= 1;
-      if (this.keys['arrowright'] || this.keys['d']) kx += 1;
-      if (this.keys['arrowup'] || this.keys['w']) ky -= 1;
-      if (this.keys['arrowdown'] || this.keys['s']) ky += 1;
-      if (kx || ky) {
-        var m2 = Math.hypot(kx, ky);
-        this.ax = kx / m2 * ACC_MAX; this.ay = ky / m2 * ACC_MAX;
-        this.tiltX = kx / m2; this.tiltY = ky / m2;
-      } else { this.ax = 0; this.ay = 0; this.tiltX *= 0.9; this.tiltY *= 0.9; }
+    if (this.mode === 'gyro') {
+      if (!this.nativeGet) {
+        this._noReadT = (this._noReadT || 0) + dt;
+        if (this._noReadT > 1.5) {
+          this.hasGyro = false;
+          this.applyMode(false);
+          this._noReadT = 0;
+          if (typeof UI !== 'undefined' && UI && UI.toast) UI.toast('未检测到体感数据，已切换为拖拽');
+        }
+      }
+      this.ax = 0; this.ay = 0; this.tiltX = 0; this.tiltY = 0;
+      return;
     }
+
+    /* 拖拽 / 键盘无输入时缓慢回正 */
+    this.ax = 0; this.ay = 0; this.tiltX *= 0.9; this.tiltY *= 0.9;
   }
 };
 
@@ -580,14 +711,16 @@ var Render = {
     s.shadowOffsetY = c * 0.11;
     s.fillStyle = '#565C60';
     for (var y2 = 0; y2 < L.rows; y2++) for (var x2 = 0; x2 < L.cols; x2++) {
-      if (L.grid[y2 * L.cols + x2] === 1) s.fillRect(bx + x2 * c, by + y2 * c, c + 0.6, c + 0.6);
+      var wi2 = y2 * L.cols + x2;
+      if (L.grid[wi2] === 1 && !(L.broken && L.broken[wi2])) s.fillRect(bx + x2 * c, by + y2 * c, c + 0.6, c + 0.6);
     }
     s.restore();
 
     /* 墙体三段：顶边高光 / 下沿侧面 / 左暗右亮 */
     var sideT = Math.min(c * 0.24, 6.5);
     for (var y3 = 0; y3 < L.rows; y3++) for (var x3 = 0; x3 < L.cols; x3++) {
-      if (L.grid[y3 * L.cols + x3] !== 1) continue;
+      var wi3 = y3 * L.cols + x3;
+      if (L.grid[wi3] !== 1 || (L.broken && L.broken[wi3])) continue;
       var px = bx + x3 * c, py = by + y3 * c;
       var up = (y3 === 0) ? 1 : L.grid[(y3 - 1) * L.cols + x3];
       var dn = (y3 === L.rows - 1) ? 1 : L.grid[(y3 + 1) * L.cols + x3];
@@ -605,6 +738,7 @@ var Render = {
 
     /* 碎石纹理 */
     for (var key in L.rub) {
+      if (L.rub[key] !== 1) continue;
       var kx = (key % L.cols) * c + bx, ky = Math.floor(key / L.cols) * c + by;
       s.save(); s.globalAlpha = .5;
       s.strokeStyle = '#2B3134'; s.lineWidth = 1.2;
@@ -910,7 +1044,7 @@ var Render = {
   },
   drawMover: function (o, t) {
     var ctx = this.ctx, c = this.cell;
-    var u = 0.5 - 0.5 * Math.cos((t + o.phase) / o.period * 6.2832);
+    var u = 0.5 - 0.5 * Math.cos((Game.elapsed + o.phase) / o.period * 6.2832);
     var cx = o.x + o.dx * u, cy = o.y + o.dy * u;
     var X = this.X(cx - .5), Y = this.Y(cy - .5);
     ctx.save();
@@ -1169,6 +1303,7 @@ var Game = {
   onWin: null, onDie: null,
 
   load: function (id, endlessN) {
+    Snd.stopRoll();
     applyTuning();
     this.endlessN = endlessN || 0;
     this.level = this.endlessN ? generateEndless(this.endlessN) : generateLevel(id);
@@ -1176,13 +1311,21 @@ var Game = {
     L.gems.forEach(function (g) { g.got = false; });
     L.checkpoints.forEach(function (c) { c.on = false; });
     for (var k in L.doors) L.doors[k].opened = false;
+    for (var sk in L.shutters) L.shutters[sk]._h = undefined;
     L.plates.forEach(function (p) { p.on = false; });
+    L.bumpers.forEach(function (bp) { bp.hit = 0; });
+    L.movers.forEach(function (m) { m.px = m.x; m.py = m.y; });
+    for (var rk in L.rub) L.rub[rk] = 1;
+    L.broken = {};
     this.particles = [];
     this.gemsGot = 0;
     this.elapsed = 0;
+    this.deathT = 0;
+    this._resumeState = null;
     this.portalCD = 0;
     this.ball.x = L.spawn.x; this.ball.y = L.spawn.y;
     this.ball.vx = 0; this.ball.vy = 0;
+    this.ball._crush = 0;
     this.checkpoint = { x: L.spawn.x, y: L.spawn.y };
     this.state = 'ready';
     Input.beginLearn();       /* 开场卡期间平均采样握姿，球此时不动 */
@@ -1192,10 +1335,23 @@ var Game = {
   start: function () {
     this.state = 'playing';
     this.elapsed = 0;
+    this._resumeState = null;
+    Snd.stopRoll();
     Input.endLearn();         /* 定稿零点，游戏过程中绝不再改 */
   },
-  pause: function () { if (this.state === 'playing') this.state = 'paused'; },
-  resume: function () { if (this.state === 'paused') this.state = 'playing'; },
+  pause: function () {
+    if (this.state === 'playing' || this.state === 'dying' || this.state === 'ready') {
+      this._resumeState = this.state;
+      this.state = 'paused';
+      Snd.stopRoll();
+    }
+  },
+  resume: function () {
+    if (this.state === 'paused') {
+      this.state = this._resumeState || 'playing';
+      this._resumeState = null;
+    }
+  },
 
   tileAt: function (x, y) {
     var L = this.level, cx = Math.floor(x), cy = Math.floor(y);
@@ -1210,12 +1366,12 @@ var Game = {
     var L = this.level;
     if (cx < 0 || cy < 0 || cx >= L.cols || cy >= L.rows) return true;
     var i = cy * L.cols + cx;
+    var dr = L.doors[i];
+    if (dr) return !dr.opened;
     if (L.grid[i] === 1) {
       if (L.broken && L.broken[i]) return false;
       return true;
     }
-    var dr = L.doors[i];
-    if (dr && !dr.opened) return true;
     var sh = L.shutters[i];
     if (sh && this.shutterClosed(sh)) {
       if (Math.floor(this.ball.x) === cx && Math.floor(this.ball.y) === cy) return false;
@@ -1232,14 +1388,9 @@ var Game = {
     return null;
   },
 
-  fixSolid: function (cx, cy) {
-    /* 碎石被打碎后从网格移除 */
-    var L = this.level, i = cy * L.cols + cx;
-    if (L.broken && L.broken[i]) return false;
-    return this.solid(cx, cy) || (L.doors[i] && !L.doors[i].opened) || (L.shutters && L.shutters[i] && this.shutterClosed(L.shutters[i]));
-  },
-
   step: function (dt) {
+    if (!this.level) return;
+    if (this.state !== 'playing' && this.state !== 'dying') return;
     var L = this.level, b = this.ball;
     this.elapsed += dt;
     this.updateParticles(dt);
@@ -1248,7 +1399,6 @@ var Game = {
       if (this.deathT > 1.15) this.respawn();
       return;
     }
-    if (this.state !== 'playing') return;
 
     var ax = 0, ay = 0;
     var gz = this.gravityAt(b.x, b.y);
@@ -1283,10 +1433,11 @@ var Game = {
         ax += dxm / dm * f; ay += dym / dm * f;
       }
     }
-    /* 风扇 */
+    /* 风扇：按格子坐标判定，与绘制的 3×3 区域一致 */
+    var fbx = Math.floor(b.x), fby = Math.floor(b.y);
     for (var f2 = 0; f2 < L.fans.length; f2++) {
       var fn = L.fans[f2];
-      if (b.x >= fn.x && b.x <= fn.x + fn.w && b.y >= fn.y && b.y <= fn.y + fn.h) {
+      if (fbx >= fn.x && fbx < fn.x + fn.w && fby >= fn.y && fby < fn.y + fn.h) {
         ax += fn.dx * 3; ay += fn.dy * 3;
       }
     }
@@ -1329,6 +1480,7 @@ var Game = {
     b.rotY = (b.rotY || 0) + b.vx * dt / R;
     this.collide(dt);
     this.collideMovers(dt);
+    this.collideBumpers();
     this.portalCD = Math.max(0, this.portalCD - dt);
 
     /* 洞口吸附 */
@@ -1396,6 +1548,7 @@ var Game = {
       var cx = Math.floor(nx), cy = Math.floor(ny);
       if (cx < 1 || cy < 1 || cx > L.cols - 2 || cy > L.rows - 2) continue;
       if (this.solidFull(cx, cy)) continue;
+      if (L.tiles[cy * L.cols + cx] === T_LAVA) continue;
       b.x = nx; b.y = ny; b.vx = gz.dx * 1.2; b.vy = gz.dy * 1.2;
       this.burst(nx, ny, '#5FB6CC', 8, 1.4);
       return;
@@ -1476,8 +1629,9 @@ var Game = {
       var qx = clamp(b.x, m.px - hw, m.px + hw), qy = clamp(b.y, m.py - hh, m.py + hh);
       var dx = b.x - qx, dy = b.y - qy, d2 = dx * dx + dy * dy;
       if (d2 < r * r) {
+        var pen = 0;
         if (d2 > 1e-9) {
-          var d = Math.sqrt(d2), nx = dx / d, ny = dy / d, pen = r - d;
+          var d = Math.sqrt(d2), nx = dx / d, ny = dy / d; pen = r - d;
           b.x += nx * pen; b.y += ny * pen;
           var vn = b.vx * nx + b.vy * ny;
           if (vn < 0) { b.vx -= (1 + 0.4) * vn * nx; b.vy -= (1 + 0.4) * vn * ny; }
@@ -1489,6 +1643,7 @@ var Game = {
           else if (mn === rgt) { b.x = m.px + hw + r; if (b.vx < 0) b.vx = 0; }
           else if (mn === top) { b.y = m.py - hh - r; if (b.vy > 0) b.vy = 0; }
           else { b.y = m.py + hh + r; if (b.vy < 0) b.vy = 0; }
+          pen = mn + r;
         }
         /* 深度重叠才判定挤压（防止贴住平台即死） */
         if (pen > 0.26) {
@@ -1496,6 +1651,37 @@ var Game = {
           if (b._crush > 0.7) { this.die('crush'); return; }
         } else b._crush = 0;
       } else b._crush = 0;
+    }
+  },
+  collideBumpers: function () {
+    var L = this.level, b = this.ball;
+    for (var i = 0; i < L.bumpers.length; i++) {
+      var bp = L.bumpers[i];
+      var dx = b.x - bp.x, dy = b.y - bp.y;
+      var rr = R + bp.r;
+      var d2 = dx * dx + dy * dy;
+      if (d2 >= rr * rr) continue;
+      var d = Math.sqrt(d2), nx, ny;
+      if (d > 1e-6) { nx = dx / d; ny = dy / d; }
+      else {
+        var sp0 = Math.hypot(b.vx, b.vy);
+        if (sp0 > 1e-6) { nx = -b.vx / sp0; ny = -b.vy / sp0; }
+        else { nx = 0; ny = -1; }
+      }
+      b.x = bp.x + nx * rr; b.y = bp.y + ny * rr;
+      var vn = b.vx * nx + b.vy * ny;
+      if (vn < 0) {
+        var impact = -vn;
+        b.vx -= (1 + 0.8) * vn * nx;
+        b.vy -= (1 + 0.8) * vn * ny;
+        bp.hit = 1;
+        if (impact > 0.35) {
+          var power = clamp(impact / VMAX, 0, 1);
+          Snd.hit(power);
+          haptic(impact < 3 ? 10 : 20);
+          Render.shake = Math.max(Render.shake, power * 4.5);
+        }
+      }
     }
   },
   onImpact: function (impact) {
@@ -1509,7 +1695,9 @@ var Game = {
     if (this.state !== 'playing') return;
     this.state = 'dying';
     this.deathT = 0;
+    this._resumeState = null;
     this.ball._crush = 0;
+    Snd.stopRoll();
     this.burst(this.ball.x, this.ball.y, '#D24A32', 14, 3.2);
     Snd.die(); haptic(30);
     Render.shake = 7;
@@ -1521,11 +1709,14 @@ var Game = {
     b.vx = 0; b.vy = 0; b._crush = 0;
     this.portalCD = 0.4;
     this.state = 'playing';
+    this._resumeState = null;
     this.burst(b.x, b.y, '#8E9AA1', 8, 1.4);
   },
   win: function () {
     if (this.state !== 'playing') return;
     this.state = 'won';
+    this._resumeState = null;
+    Snd.stopRoll();
     var L = this.level;
     var allGem = L.gems.length === 0 || this.gemsGot === L.gems.length;
     var stars = 1;
