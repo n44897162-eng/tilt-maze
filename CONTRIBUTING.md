@@ -35,7 +35,7 @@ python tools/build_apk.py      # 需要打包成 APK 时再跑，见 docs/BUILD.
 ## 提交流程
 
 1. Fork 并新建分支；
-2. 提交前跑一次 `python tools/assemble.py`，确认无报错；
+2. 提交前跑一次 `python tools/assemble.py` 与 `node tools/test_levels.mjs`，确认语法与回归测试全部通过；
 3. PR 里说明改了什么、怎么验证的；涉及手感或生成器的改动请附数据；
 4. CI 会自动构建单文件网页版并校验产物。
 

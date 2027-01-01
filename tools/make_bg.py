@@ -16,7 +16,7 @@ make_bg.py —— 把竖版风景图裁掉水印、压成低对比暗调、转�
 注意：AI 生成的原始图片体积大且授权说明与代码不同，**没有随仓库分发**。
 仓库里的 web/bg-data.js 已经是处理好的成品，正常构建不需要跑这个脚本。
 若要换成自己的背景，请把竖版图片放进 web/bg/ 再执行本脚本；
-文件按名称排序，顺序对应 engine1.js 中 BG_THEME 的索引，
+文件按名称排序，顺序对应 web/renderer.js 中 BG_THEME 的索引，
 建议命名为 01-ridge.png、02-canyon.png ... 以保持主题对应。
 """
 import base64

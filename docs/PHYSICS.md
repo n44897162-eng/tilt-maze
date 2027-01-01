@@ -125,7 +125,7 @@ collide();
 | 反向制动 | ×1.6 / 阻尼×1.8 | 顺向完全不介入 |
 | 低速收敛 | ×0.80 | 仅 `speed<0.4` 且已回正时 |
 
-都在 `web/engine1.js` 顶部，改完重新跑 `python tools/assemble.py` 即可生效。
+都在 `web/constants.js` 顶部，改完重新跑 `python tools/assemble.py` 即可生效。
 
 ## 7. 为什么不用陀螺仪
 
