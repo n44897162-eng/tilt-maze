@@ -5,13 +5,36 @@
    310 固定关 + 无限模式 1..100 可解性/宝石可达性/重力区/移动平台凿墙。
    用法：node tools/test_levels.mjs
 */
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WEB = path.join(ROOT, 'web');
+
+const ENGINE_MODULES = [
+  'constants.js',
+  'levels.js',
+  'storage-input.js',
+  'physics.js',
+  'renderer.js'
+];
+
+const ASSEMBLE_ASSETS = [
+  'style.css',
+  'body.html',
+  'constants.js',
+  'levels.js',
+  'bg-data.js',
+  'storage-input.js',
+  'physics.js',
+  'renderer.js',
+  'ui.js',
+  'android-bridge.js'
+];
 
 let passed = 0;
 const failures = [];
@@ -63,8 +86,9 @@ function createEngine() {
   ctx.window = ctx;
   ctx.globalThis = ctx;
   vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync(path.join(WEB, 'engine1.js'), 'utf8'), ctx, { filename: 'engine1.js' });
-  vm.runInContext(fs.readFileSync(path.join(WEB, 'engine2.js'), 'utf8'), ctx, { filename: 'engine2.js' });
+  for (const mod of ENGINE_MODULES) {
+    vm.runInContext(fs.readFileSync(path.join(WEB, mod), 'utf8'), ctx, { filename: mod });
+  }
   ctx.Render.measure = function () {};
   ctx.Render.buildStatic = function () {};
   ctx.Save.d = ctx.Save.def();
@@ -72,11 +96,31 @@ function createEngine() {
 }
 
 /* ===================================================================
-   1. JS 语法检查
+   1. JS 语法检查与构建产物完整性
    =================================================================== */
 section('JS 语法检查');
-for (const f of fs.readdirSync(WEB).filter((f) => f.endsWith('.js')).sort()) {
-  const src = fs.readFileSync(path.join(WEB, f), 'utf8');
+const webJsFiles = fs.readdirSync(WEB).filter((f) => f.endsWith('.js')).sort();
+check('web/ 存在模块化 JS 源码', webJsFiles.length >= ENGINE_MODULES.length);
+check('已移除旧 engine1.js / engine2.js',
+  !fs.existsSync(path.join(WEB, 'engine1.js')) && !fs.existsSync(path.join(WEB, 'engine2.js')));
+
+for (const asset of ASSEMBLE_ASSETS) {
+  const p = path.join(WEB, asset);
+  check('构建资源存在且非空 web/' + asset, fs.existsSync(p) && fs.statSync(p).size > 0);
+}
+const expectedJsSet = new Set(ASSEMBLE_ASSETS.filter((f) => f.endsWith('.js')));
+const unbundledJs = webJsFiles.filter((f) => !expectedJsSet.has(f));
+check('所有 web/*.js 均已纳入打包清单', unbundledJs.length === 0, unbundledJs.join(', '));
+
+for (const f of webJsFiles) {
+  const filePath = path.join(WEB, f);
+  const src = fs.readFileSync(filePath, 'utf8');
+  try {
+    execFileSync(process.execPath, ['--check', filePath], { stdio: 'pipe' });
+    check('node --check web/' + f, true);
+  } catch (e) {
+    check('node --check web/' + f, false, (e.stderr ? e.stderr.toString('utf8') : e.message).trim());
+  }
   try {
     new vm.Script(src, { filename: f });
     check('syntax web/' + f, true);
@@ -87,9 +131,21 @@ for (const f of fs.readdirSync(WEB).filter((f) => f.endsWith('.js')).sort()) {
 const distHtml = path.join(ROOT, 'dist', 'index.html');
 if (fs.existsSync(distHtml)) {
   const html = fs.readFileSync(distHtml, 'utf8');
+  check('dist/index.html 非空', html.length > 0);
+  check('dist/index.html 含内联样式', /<style>[\s\S]+<\/style>/.test(html));
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
   check('dist/index.html 含内联脚本', scripts.length > 0);
   for (let i = 0; i < scripts.length; i++) {
+    const tmpJs = path.join(os.tmpdir(), 'tiltmaze-inline-' + process.pid + '-' + i + '.js');
+    try {
+      fs.writeFileSync(tmpJs, scripts[i][1], 'utf8');
+      execFileSync(process.execPath, ['--check', tmpJs], { stdio: 'pipe' });
+      check('node --check dist inline script ' + i, true);
+    } catch (e) {
+      check('node --check dist inline script ' + i, false, (e.stderr ? e.stderr.toString('utf8') : e.message).trim());
+    } finally {
+      if (fs.existsSync(tmpJs)) fs.unlinkSync(tmpJs);
+    }
     try {
       new vm.Script(scripts[i][1], { filename: 'dist-inline-' + i + '.js' });
       check('syntax dist inline script ' + i, true);
@@ -97,6 +153,11 @@ if (fs.existsSync(distHtml)) {
       check('syntax dist inline script ' + i, false, e.message);
     }
   }
+  for (const sym of ['TOTAL_LEVELS', 'GRAV_GAME', 'BG_DATA', 'generateLevel', 'var Save =', 'var Input =', 'var Game =', 'var Render =', 'var UI =']) {
+    check('dist/index.html 包含核心模块符号 ' + sym, html.includes(sym));
+  }
+  const hasExternal = /<script[^>]+src=|<link[^>]+href=["']?https?:\/\/|@import|url\(["']?https?:\/\/|fetch\(|XMLHttpRequest|WebSocket/.test(html);
+  check('dist/index.html 无外部资源引用', !hasExternal);
 } else {
   console.log('  (dist/index.html 不存在，跳过产物语法检查；请先运行 python tools/assemble.py)');
 }
@@ -783,8 +844,8 @@ section('静态检查');
     !/style\.animation\s*=\s*['"]none['"]/.test(uiSrc) && /style\.animation\s*=\s*['"]['"]/.test(uiSrc));
   check('UI 在暂停/标题/退出/清空时调用 Snd.stopRoll',
     (uiSrc.match(/Snd\.stopRoll\(\)/g) || []).length >= 4);
-  const eng2Src = fs.readFileSync(path.join(WEB, 'engine2.js'), 'utf8');
-  check('drawMover 使用 Game.elapsed', /drawMover[\s\S]*?Game\.elapsed/.test(eng2Src));
+  const renderSrc = fs.readFileSync(path.join(WEB, 'renderer.js'), 'utf8');
+  check('drawMover 使用 Game.elapsed', /drawMover[\s\S]*?Game\.elapsed/.test(renderSrc));
   const javaSrc = fs.readFileSync(path.join(ROOT, 'android', 'src', 'com', 'tiltmaze', 'game', 'MainActivity.java'), 'utf8');
   check('MainActivity.loadGame 使用 try-with-resources',
     /try\s*\(\s*InputStream\s+is\s*=\s*getAssets\(\)\.open/.test(javaSrc));

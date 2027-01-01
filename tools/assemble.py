@@ -19,22 +19,34 @@ WEB = os.path.join(ROOT, 'web')
 DIST = os.path.join(ROOT, 'dist')
 
 
+# 按依赖顺序内联的 JS 模块；调整顺序前请确认初始化依赖
+JS_MODULES = [
+    'constants.js',      # 物理与手感常量、章节配置、数学工具
+    'levels.js',         # 迷宫生成、BFS 可解性校验、教学/随机/无限关卡
+    'bg-data.js',        # 6 张压缩内联背景图（WebP base64）
+    'storage-input.js',  # 存档归一化、皮肤、WebAudio 音效、体感/拖拽输入
+    'physics.js',        # 固定步长物理、碰撞检测、粒子与关卡状态机
+    'renderer.js',       # 背景选择、离屏静态层与 Canvas 渲染
+    'ui.js',             # 页面状态机、设置、HUD 与主循环
+    'android-bridge.js', # 安卓原生传感器桥（网页版自动跳过）
+]
+
+
 def read(name):
     path = os.path.join(WEB, name)
     if not os.path.exists(path):
         raise SystemExit('missing source file: ' + path)
     with open(path, encoding='utf-8') as f:
-        return f.read()
+        content = f.read()
+    if not content.strip():
+        raise SystemExit('empty source file: ' + path)
+    return content
 
 
 def main():
     style = read('style.css')
     body = read('body.html')
-    bgdata = read('bg-data.js')
-    e1 = read('engine1.js')
-    e2 = read('engine2.js')
-    ui = read('ui.js')
-    bridge = read('android-bridge.js')
+    scripts = '\n'.join(read(name) for name in JS_MODULES)
 
     html = f'''<!DOCTYPE html>
 <html lang="zh-CN">
@@ -54,11 +66,7 @@ def main():
 <body>
 {body}
 <script>
-{e1}
-{bgdata}
-{e2}
-{ui}
-{bridge}
+{scripts}
 </script>
 </body>
 </html>

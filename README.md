@@ -73,13 +73,16 @@ python tools/assemble.py      # 生成 dist/index.html
 ## 技术架构
 
 ```
-web/          纯原生 JS 游戏本体（物理、渲染、关卡生成、UI）
-  ├─ engine1.js   常量 / 难度曲线 / 关卡生成 / 可解性校验 / 签名去重
-  ├─ engine2.js   存档 / 输入层 / 物理步进 / 碰撞 / Canvas 渲染
-  ├─ ui.js        页面状态机、设置、章节、HUD
+web/          纯原生 JS 游戏本体（按职责拆分为单文件模块，构建时按序内联）
+  ├─ constants.js      物理与手感常量 / 章节配置 / 数学工具
+  ├─ levels.js         迷宫生成 / BFS 可解性校验 / 教学关 / 无限模式与签名去重
+  ├─ bg-data.js        6 张背景的压缩内联 WebP
+  ├─ storage-input.js  存档归一化 / 球皮肤 / WebAudio 音效 / 输入与传感器校准
+  ├─ physics.js        固定步长物理 / 碰撞检测 / 粒子与关卡状态机
+  ├─ renderer.js       背景选择 / Canvas 渲染与离屏静态层
+  ├─ ui.js             页面状态机、设置、章节、HUD 与主循环
   ├─ body.html + style.css
-  ├─ bg-data.js   6 张背景的压缩内联 WebP
-  └─ android-bridge.js   安卓原生传感器桥的 JS 侧（网页版自动跳过）
+  └─ android-bridge.js 安卓原生传感器桥的 JS 侧（网页版自动跳过）
 
 android/      极薄的原生壳（一个 Activity、一个 WebView、零依赖）
   ├─ MainActivity.java   SensorManager → JavascriptInterface；全屏 / 返回键 / 震动
